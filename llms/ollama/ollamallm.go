@@ -170,22 +170,30 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 
 	var fn ollamaclient.ChatResponseFunc
 	streamedResponse := ""
+	streamedThinking := ""
 	var resp ollamaclient.ChatResponse
 
 	fn = func(response ollamaclient.ChatResponse) error {
-		if opts.StreamingFunc != nil && response.Message != nil {
-			if err := opts.StreamingFunc(ctx, []byte(response.Message.Content)); err != nil {
-				return err
-			}
-		}
 		if response.Message != nil {
+			// Handle streaming callbacks
+			if opts.StreamingReasoningFunc != nil {
+				if err := opts.StreamingReasoningFunc(ctx, []byte(response.Message.Thinking), []byte(response.Message.Content)); err != nil {
+					return err
+				}
+			} else if opts.StreamingFunc != nil {
+				if err := opts.StreamingFunc(ctx, []byte(response.Message.Content)); err != nil {
+					return err
+				}
+			}
 			streamedResponse += response.Message.Content
+			streamedThinking += response.Message.Thinking
 		}
 		if !req.Stream || response.Done {
 			resp = response
 			resp.Message = &ollamaclient.Message{
-				Role:    "assistant",
-				Content: streamedResponse,
+				Role:     "assistant",
+				Content:  streamedResponse,
+				Thinking: streamedThinking,
 			}
 		}
 		return nil
@@ -205,14 +213,19 @@ func (o *LLM) GenerateContent(ctx context.Context, messages []llms.MessageConten
 		content = resp.Message.Content
 	}
 
+	// Extract thinking content from the response message
+	thinkingContent := ""
+	if resp.Message != nil {
+		thinkingContent = resp.Message.Thinking
+	}
+
 	// Build generation info with standardized fields
 	genInfo := map[string]any{
 		"CompletionTokens": resp.EvalCount,
 		"PromptTokens":     resp.PromptEvalCount,
 		"TotalTokens":      resp.EvalCount + resp.PromptEvalCount,
-		// Add empty thinking fields for cross-provider compatibility
-		"ThinkingContent": "", // Ollama doesn't separate thinking content
-		"ThinkingTokens":  0,  // Ollama doesn't track thinking tokens separately
+		"ThinkingContent":  thinkingContent,
+		"ThinkingTokens":   0, // Ollama does not report thinking tokens separately
 	}
 
 	// If context caching is enabled, track cache usage
